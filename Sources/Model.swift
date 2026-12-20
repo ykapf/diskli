@@ -19,7 +19,7 @@ enum SidebarItem: Hashable {
 
 @MainActor
 final class Model: ObservableObject {
-    static let hint = "Hover over a block to see what it is · Double-click a folder to go inside · ⌫ goes back · Right-click to show in Finder or move to Bin"
+    static let hint = "Click a folder to open it up · Double-click to zoom in · ⌫ goes back · Right-click to show in Finder or move to Bin"
 
     let map = TreemapView()
     private(set) var scan: Scan?

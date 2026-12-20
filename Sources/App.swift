@@ -380,6 +380,7 @@ func runSnapshot(_ a: [String]) {
     v.appearance = NSAppearance(named: a.contains("--light") ? .aqua : .darkAqua)
     v.snapshotBackground = a.contains("--light") ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.17, alpha: 1)
     v.scan = s
+    if a.contains("--expand") { v.expandBiggestForTesting(3) }
     if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
         v.cacheDisplay(in: v.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: a[1]))

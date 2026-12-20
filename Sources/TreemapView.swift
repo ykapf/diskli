@@ -24,7 +24,7 @@ enum TileStyle {
 
 final class TreemapView: NSView {
     var scan: Scan? {
-        didSet { zoom = scan?.root; selected = nil; kindMemo = [:]; relayout() }
+        didSet { zoom = scan?.root; selected = nil; kindMemo = [:]; expanded = []; relayout() }
     }
     private(set) var zoom: Node?
     /// When set, everything that isn't this kind is dimmed.
@@ -78,6 +78,10 @@ final class TreemapView: NSView {
         needsDisplay = true
     }
 
+    /// Folders the user opened up in place with a single click.
+    private var expanded: Set<ObjectIdentifier> = []
+    private var lastClickedFolder: Node?
+
     /// Bytes per kind inside a folder, cached once the scan is done.
     private var kindMemo: [ObjectIdentifier: [FileKind: Int64]] = [:]
 
@@ -120,6 +124,9 @@ final class TreemapView: NSView {
             case 3: style = rect.width >= 200 && rect.height >= 150 ? .flat : .leaf
             default: style = .leaf
             }
+            if depth > 0, style == .leaf || style == .flat, expanded.contains(ObjectIdentifier(node)) {
+                style = rect.width >= 80 && rect.height >= 44 ? .label : (rect.width >= 12 && rect.height >= 12 ? .flat : .leaf)
+            }
         }
         out.append(Tile(node: node, rect: rect, depth: depth,
                         name: isRoot ? (scan?.displayName ?? node.name) : node.name,
@@ -131,7 +138,10 @@ final class TreemapView: NSView {
         case .leaf: return
         case .root: inner = rect
         case .card: inner = CGRect(x: rect.minX + 5, y: rect.minY + headerH, width: rect.width - 10, height: rect.height - headerH - 5)
-        case .label: inner = CGRect(x: rect.minX + 2, y: rect.minY + 16, width: rect.width - 4, height: rect.height - 18)
+        case .label:
+            inner = expanded.contains(ObjectIdentifier(node))
+                ? CGRect(x: rect.minX + 3, y: rect.minY + 17, width: rect.width - 6, height: rect.height - 20)
+                : CGRect(x: rect.minX + 2, y: rect.minY + 16, width: rect.width - 4, height: rect.height - 18)
         case .flat: inner = rect
         }
         guard inner.width > 4, inner.height > 4 else { return }
@@ -318,7 +328,14 @@ final class TreemapView: NSView {
             s.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             return
         case .label:
-            let box = CGRect(x: r.minX + 2, y: r.minY, width: r.width - 4, height: 14)
+            if expanded.contains(ObjectIdentifier(t.node)) {
+                NSColor.labelColor.withAlphaComponent(0.07).setFill()
+                path.fill()
+                NSColor.controlAccentColor.withAlphaComponent(0.5).setStroke()
+                path.lineWidth = 1
+                path.stroke()
+            }
+            let box = CGRect(x: r.minX + 4, y: r.minY + 1, width: r.width - 8, height: 14)
             let s = NSMutableAttributedString(string: t.name, attributes: [.font: Self.labelFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: Self.para])
             s.append(NSAttributedString(string: "  " + formatSize(t.size), attributes: [.font: Self.sizeFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: Self.para]))
             s.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
@@ -414,20 +431,66 @@ final class TreemapView: NSView {
         guard let i = tileIndex(at: p) else { return }
         let t = tiles[i]
         if event.clickCount >= 2 {
-            open(t)
+            // Double-click: zoom into the folder (the one the first click opened, if any)
+            if let f = lastClickedFolder { lastClickedFolder = nil; zoom(into: f) } else { open(t) }
+            return
+        }
+        lastClickedFolder = nil
+        let id = ObjectIdentifier(t.node)
+        if t.isDir && !t.isGroup && t.node !== zoom && t.style == .leaf {
+            // Single click on a closed folder: open it up in place, and keep going through
+            // folders that only hold one big subfolder so there's always something new to see
+            expanded.insert(id)
+            if let scan {
+                scan.lock.lock()
+                var n = t.node
+                while true {
+                    let kids = n.children.filter { $0.size > 0 }
+                    guard let big = kids.max(by: { $0.size < $1.size }), big.isDir,
+                          Double(big.size) >= Double(n.size) * 0.9 else { break }
+                    expanded.insert(ObjectIdentifier(big))
+                    n = big
+                }
+                scan.lock.unlock()
+            }
+            lastClickedFolder = t.node
+            selected = t.node
+            fadeNextChange()
+            relayout()
+        } else if expanded.contains(id) {
+            // Click on an opened folder's name strip: close it again (and anything opened inside it)
+            expanded = expanded.filter { eid in
+                !(tiles.contains { $0.node.isInside(t.node) && ObjectIdentifier($0.node) == eid })
+            }
+            expanded.remove(id)
+            lastClickedFolder = t.node
+            selected = t.node
+            fadeNextChange()
+            relayout()
         } else {
+            if t.isDir && !t.isGroup { lastClickedFolder = t.node }
             selected = t.isGroup ? nil : t.node
             needsDisplay = true
         }
     }
 
+    /// Test helper: open the biggest closed folders, as if clicked.
+    func expandBiggestForTesting(_ n: Int) {
+        let leaves = tiles.filter { $0.isDir && !$0.isGroup && $0.style == .leaf && $0.depth >= 2 }
+            .sorted { $0.rect.width * $0.rect.height > $1.rect.width * $1.rect.height }
+        for t in leaves.prefix(n) { expanded.insert(ObjectIdentifier(t.node)) }
+        relayout()
+    }
+
+    private func fadeNextChange() {
+        wantsLayer = true
+        let tr = CATransition()
+        tr.type = .fade
+        tr.duration = 0.18
+        layer?.add(tr, forKey: "fade")
+    }
+
     private func open(_ t: Tile) {
-        // Go one level deeper: into the top-level folder that holds what you clicked
-        if let z = zoom, t.node !== z {
-            var n: Node = t.isGroup ? (t.node.parent ?? t.node) : t.node
-            while let p = n.parent, p !== z { n = p }
-            if n !== t.node && n.isDir && n !== z { zoom(into: n); return }
-        }
         if t.isGroup {
             if let p = t.node.parent { zoom(into: p) }
         } else if t.isDir {
@@ -440,6 +503,8 @@ final class TreemapView: NSView {
     func zoom(into node: Node) {
         guard node.isDir else { return }
         zoom = node
+        expanded = []
+        fadeNextChange()
         relayout()
         onZoomChanged?()
     }
@@ -448,6 +513,8 @@ final class TreemapView: NSView {
         guard let scan, let z = zoom, z !== scan.root, let p = z.parent else { return }
         let from = z
         zoom = p
+        expanded = []
+        fadeNextChange()
         selected = from
         relayout()
         onZoomChanged?()
