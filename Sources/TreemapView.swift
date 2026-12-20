@@ -40,6 +40,15 @@ final class TreemapView: NSView {
     var onTreeChanged: (() -> Void)?
 
     private let headerH: CGFloat = 21
+    private let stripH: CGFloat = 20
+
+    /// The folders above the one you're zoomed into, drawn as thin bars across the top.
+    private struct Strip { let node: Node; let rect: CGRect; let name: String; let size: Int64; let isCurrent: Bool }
+    private var strips: [Strip] = []
+
+    /// Floating label next to the cursor
+    private var tip: NSAttributedString?
+    private var tipRect: CGRect?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -67,7 +76,24 @@ final class TreemapView: NSView {
         out.reserveCapacity(4000)
         scan.lock.lock()
         if !scan.finished { kindMemo = [:] }
-        lay(zoom, bounds, depth: 0, isRoot: zoom === scan.root, out: &out)
+        var chain: [Node] = []
+        if zoom !== scan.root {
+            var n: Node? = zoom
+            while let x = n { chain.insert(x, at: 0); n = x.parent }
+            if chain.count > 5 { chain = Array(chain.suffix(5)) }
+        }
+        var st: [Strip] = []
+        for (i, n) in chain.enumerated() {
+            let inset = CGFloat(i) * 3
+            st.append(Strip(node: n, rect: CGRect(x: bounds.minX + inset, y: bounds.minY + CGFloat(i) * stripH,
+                                                  width: bounds.width - inset * 2, height: stripH),
+                            name: n === scan.root ? scan.displayName : n.name, size: n.size, isCurrent: n === zoom))
+        }
+        strips = st
+        let top = CGFloat(chain.count) * stripH + (chain.isEmpty ? 0 : 4)
+        let inset = CGFloat(max(chain.count - 1, 0)) * 3
+        let mapRect = CGRect(x: bounds.minX + inset, y: bounds.minY + top, width: bounds.width - inset * 2, height: bounds.height - top)
+        lay(zoom, mapRect, depth: 0, isRoot: zoom === scan.root, out: &out)
         scan.lock.unlock()
         tiles = out
         cache = nil
@@ -102,14 +128,6 @@ final class TreemapView: NSView {
     private func kindFor(_ node: Node, style: TileStyle) -> FileKind {
         if node.isGroup { return .group }
         if node.unreadable { return .locked }
-        if node.isDir && style == .leaf && (node.name as NSString).pathExtension.lowercased() != "app" {
-            let sizes = kindSizes(node)
-            // Prefer a real category over "Other" when it's a decent share
-            let total = sizes.values.reduce(0, +)
-            if let best = sizes.filter({ $0.key != .other }).max(by: { $0.value < $1.value }), total > 0,
-               Double(best.value) / Double(total) >= 0.25 { return best.key }
-            return sizes.isEmpty ? .folder : .other
-        }
         return FileKind.of(name: node.name, isDir: node.isDir)
     }
 
@@ -219,6 +237,12 @@ final class TreemapView: NSView {
     private static let labelFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
     private static let nameFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let sizeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    private static let centered: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        p.alignment = .center
+        return p
+    }()
     private static let para: NSParagraphStyle = {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
@@ -253,6 +277,7 @@ final class TreemapView: NSView {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            for s in strips { drawStrip(s) }
             for t in tiles { drawTile(t) }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -296,6 +321,65 @@ final class TreemapView: NSView {
             NSColor.labelColor.withAlphaComponent(0.85).setStroke()
             p.stroke()
         }
+        if let tip, let tr = tipRect {
+            NSGraphicsContext.saveGraphicsState()
+            let sh = NSShadow(); sh.shadowBlurRadius = 10; sh.shadowOffset = NSSize(width: 0, height: -3)
+            sh.shadowColor = NSColor.black.withAlphaComponent(0.3); sh.set()
+            let bp = NSBezierPath(roundedRect: tr, xRadius: 8, yRadius: 8)
+            NSColor.windowBackgroundColor.withAlphaComponent(0.97).setFill()
+            bp.fill()
+            NSGraphicsContext.restoreGraphicsState()
+            NSColor.separatorColor.setStroke(); bp.lineWidth = 0.5; bp.stroke()
+            tip.draw(with: tr.insetBy(dx: 10, dy: 7), options: [.usesLineFragmentOrigin])
+        }
+    }
+
+    private func makeTip(for t: Tile) -> NSAttributedString {
+        let s = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle(); para.lineSpacing = 1.5; para.lineBreakMode = .byTruncatingMiddle
+        func line(_ text: String, _ font: NSFont, _ color: NSColor) {
+            s.append(NSAttributedString(string: (s.length > 0 ? "\n" : "") + text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para]))
+        }
+        line(t.name, .systemFont(ofSize: 12, weight: .semibold), .labelColor)
+        var detail = t.unreadable ? "Locked" : formatSize(t.size)
+        if t.isDir && !t.isGroup, let scan {
+            scan.lock.lock(); let n = t.node.children.count; scan.lock.unlock()
+            detail += "  ·  \(n) item\(n == 1 ? "" : "s")"
+        }
+        line(detail, .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular), .secondaryLabelColor)
+        let hint: String
+        if t.isGroup { hint = "Too small to show one by one · double-click to zoom" }
+        else if t.isDir { hint = expanded.contains(ObjectIdentifier(t.node)) ? "Click the name to close · double-click to zoom" : "Click to open · double-click to zoom" }
+        else { hint = "Double-click to show in Finder" }
+        line(hint, .systemFont(ofSize: 11), .tertiaryLabelColor)
+        return s
+    }
+
+    private func updateTip(at p: CGPoint) {
+        if let old = tipRect { setNeedsDisplay(old.insetBy(dx: -14, dy: -14)) }
+        guard let tip else { tipRect = nil; return }
+        let size = tip.boundingRect(with: NSSize(width: 320, height: 200), options: [.usesLineFragmentOrigin]).size
+        var r = CGRect(x: p.x + 16, y: p.y + 20, width: ceil(size.width) + 20, height: ceil(size.height) + 14)
+        if r.maxX > bounds.maxX - 4 { r.origin.x = p.x - r.width - 12 }
+        if r.maxY > bounds.maxY - 4 { r.origin.y = p.y - r.height - 12 }
+        r.origin.x = max(bounds.minX + 4, r.origin.x); r.origin.y = max(bounds.minY + 4, r.origin.y)
+        tipRect = r
+        setNeedsDisplay(r.insetBy(dx: -14, dy: -14))
+    }
+
+    private func drawStrip(_ s: Strip) {
+        let r = s.rect.insetBy(dx: 1, dy: 1)
+        let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
+        NSColor.labelColor.withAlphaComponent(s.isCurrent ? 0.10 : 0.06).setFill()
+        path.fill()
+        let txt = NSMutableAttributedString(string: (s.isCurrent ? "" : "‹ ") + s.name, attributes: [
+            .font: Self.headerFont, .foregroundColor: s.isCurrent ? NSColor.labelColor : NSColor.secondaryLabelColor, .paragraphStyle: Self.para])
+        txt.append(NSAttributedString(string: "  " + formatSize(s.size), attributes: [.font: Self.sizeFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: Self.para]))
+        txt.draw(with: CGRect(x: r.minX + 8, y: r.minY + 2, width: r.width - 16, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    private func stripIndex(at p: CGPoint) -> Int? {
+        strips.lastIndex { $0.rect.contains(p) && !$0.isCurrent }
     }
 
     private func radius(_ t: Tile) -> CGFloat {
@@ -346,8 +430,7 @@ final class TreemapView: NSView {
 
         let kind = t.kind
         let dimmed = highlight != nil && kind != highlight
-        let base = kind == .group ? kind.color : (kind.color.blended(withFraction: 0.16, of: NSColor(white: 0.12, alpha: 1)) ?? kind.color)
-        (dimmed ? kind.color.withAlphaComponent(0.13) : base).setFill()
+        (dimmed ? kind.color.withAlphaComponent(0.13) : kind.color).setFill()
         path.fill()
         if dimmed { return }
         if kind == .group {
@@ -372,16 +455,17 @@ final class TreemapView: NSView {
             tinted.draw(in: CGRect(x: r.maxX - sym.size.width - 6, y: r.minY + 5, width: sym.size.width, height: sym.size.height),
                         from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
-        var box = r.insetBy(dx: 6, dy: 3)
-        if t.isDir && r.width >= 64 && r.height >= 22 { box.size.width -= 16 }
+        // Name and size centred in the block
+        let box = r.insetBy(dx: t.isDir && r.width >= 64 ? 18 : 6, dy: 3)
         let lineH: CGFloat = 14
-        NSAttributedString(string: t.name, attributes: [.font: Self.nameFont, .foregroundColor: ink, .paragraphStyle: Self.para])
-            .draw(with: CGRect(x: box.minX, y: box.minY, width: box.width, height: lineH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        if box.height >= lineH * 2 {
-            var sizeText = formatSize(t.size)
-            if t.unreadable { sizeText = "Locked" }
-            NSAttributedString(string: sizeText, attributes: [.font: Self.sizeFont, .foregroundColor: ink.withAlphaComponent(0.75), .paragraphStyle: Self.para])
-                .draw(with: CGRect(x: box.minX, y: box.minY + lineH, width: box.width, height: lineH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        let twoLines = box.height >= lineH * 2
+        let y0 = r.midY - (twoLines ? lineH : lineH / 2)
+        NSAttributedString(string: t.name, attributes: [.font: Self.nameFont, .foregroundColor: ink, .paragraphStyle: Self.centered])
+            .draw(with: CGRect(x: box.minX, y: y0, width: box.width, height: lineH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        if twoLines {
+            let sizeText = t.unreadable ? "Locked" : formatSize(t.size)
+            NSAttributedString(string: sizeText, attributes: [.font: Self.sizeFont, .foregroundColor: ink.withAlphaComponent(0.75), .paragraphStyle: Self.centered])
+                .draw(with: CGRect(x: box.minX, y: y0 + lineH, width: box.width, height: lineH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
     }
 
@@ -413,26 +497,52 @@ final class TreemapView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let si = stripIndex(at: p) {
+            if let old = hovered, old < tiles.count { setNeedsDisplay(tiles[old].rect.insetBy(dx: -3, dy: -3)) }
+            hovered = nil
+            let s = strips[si]
+            let t = NSMutableAttributedString(string: s.name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor])
+            t.append(NSAttributedString(string: "\n" + formatSize(s.size) + "\nClick to go back here", attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+            tip = t
+            updateTip(at: p)
+            return
+        }
         let i = tileIndex(at: p)
-        guard i != hovered else { return }
-        if let old = hovered, old < tiles.count { setNeedsDisplay(tiles[old].rect.insetBy(dx: -3, dy: -3)) }
-        hovered = i
-        if let i { setNeedsDisplay(tiles[i].rect.insetBy(dx: -3, dy: -3)); onHover?(describe(tiles[i])) }
+        if i != hovered {
+            if let old = hovered, old < tiles.count { setNeedsDisplay(tiles[old].rect.insetBy(dx: -3, dy: -3)) }
+            hovered = i
+            if let i {
+                setNeedsDisplay(tiles[i].rect.insetBy(dx: -3, dy: -3))
+                onHover?(describe(tiles[i]))
+                tip = tiles[i].node === zoom ? nil : makeTip(for: tiles[i])
+            } else { tip = nil }
+        }
+        updateTip(at: p)
     }
 
     override func mouseExited(with event: NSEvent) {
         if let old = hovered, old < tiles.count { setNeedsDisplay(tiles[old].rect.insetBy(dx: -3, dy: -3)) }
         hovered = nil
+        tip = nil
+        updateTip(at: .zero)
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
+        if let si = stripIndex(at: p) {
+            zoomOut(to: strips[si].node)
+            return
+        }
         guard let i = tileIndex(at: p) else { return }
         let t = tiles[i]
+        tip = nil; updateTip(at: p)
         if event.clickCount >= 2 {
             // Double-click: zoom into the folder (the one the first click opened, if any)
-            if let f = lastClickedFolder { lastClickedFolder = nil; zoom(into: f) } else { open(t) }
+            if let f = lastClickedFolder {
+                lastClickedFolder = nil
+                zoom(into: f, from: tiles.first(where: { $0.node === f })?.rect)
+            } else { open(t) }
             return
         }
         lastClickedFolder = nil
@@ -492,32 +602,70 @@ final class TreemapView: NSView {
 
     private func open(_ t: Tile) {
         if t.isGroup {
-            if let p = t.node.parent { zoom(into: p) }
+            if let p = t.node.parent { zoom(into: p, from: tiles.first(where: { $0.node === p })?.rect) }
         } else if t.isDir {
-            zoom(into: t.node)
+            zoom(into: t.node, from: t.rect)
         } else {
             revealInFinder(t.node)
         }
     }
 
-    func zoom(into node: Node) {
+    func zoom(into node: Node, from rect: CGRect? = nil) {
         guard node.isDir else { return }
+        let before = cache
         zoom = node
         expanded = []
-        fadeNextChange()
         relayout()
+        if let rect, let before { animateZoom(old: before, from: rect, growing: true) } else { fadeNextChange() }
         onZoomChanged?()
     }
 
     @objc func goUp() {
         guard let scan, let z = zoom, z !== scan.root, let p = z.parent else { return }
-        let from = z
-        zoom = p
+        zoomOut(to: p)
+    }
+
+    /// Zoom back out to a folder above, shrinking the current view into its block.
+    func zoomOut(to node: Node) {
+        guard let z = zoom, node !== z else { return }
+        let before = cache
+        var child: Node = z
+        while let p = child.parent, p !== node { child = p }
+        zoom = node
         expanded = []
-        fadeNextChange()
-        selected = from
+        selected = child
         relayout()
+        if let before, let r = tiles.first(where: { $0.node === child })?.rect {
+            animateZoom(old: before, from: r, growing: false)
+        } else { fadeNextChange() }
         onZoomChanged?()
+    }
+
+    /// SpaceSniffer-style zoom: the new view grows out of the block you clicked (or shrinks back into it).
+    private func animateZoom(old: NSImage, from rect: CGRect, growing: Bool) {
+        wantsLayer = true
+        guard let layer else { return }
+        if cache == nil || cache!.size != bounds.size { cache = renderCache() }
+        guard let new = cache,
+              let oldCG = old.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let newCG = new.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let full = convertToLayer(bounds)
+        let small = convertToLayer(rect)
+        let back = CALayer(); back.frame = full; back.contents = growing ? oldCG : newCG
+        let moving = CALayer(); moving.contents = growing ? newCG : oldCG
+        moving.cornerRadius = 8; moving.masksToBounds = true
+        moving.frame = growing ? small : full
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.addSublayer(back); layer.addSublayer(moving)
+        CATransaction.commit()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.28)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        CATransaction.setCompletionBlock { back.removeFromSuperlayer(); moving.removeFromSuperlayer() }
+        moving.frame = growing ? full : small
+        if !growing { moving.opacity = 0 }
+        CATransaction.commit()
     }
 
     func goHome() {

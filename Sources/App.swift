@@ -380,6 +380,11 @@ func runSnapshot(_ a: [String]) {
     v.appearance = NSAppearance(named: a.contains("--light") ? .aqua : .darkAqua)
     v.snapshotBackground = a.contains("--light") ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.17, alpha: 1)
     v.scan = s
+    if let zi = a.firstIndex(of: "--zoom"), zi + 1 < a.count {
+        var node: Node? = s.root
+        for part in a[zi + 1].split(separator: "/") { node = node?.children.first { $0.name == part } }
+        if let node { v.zoom(into: node) }
+    }
     if a.contains("--expand") { v.expandBiggestForTesting(3) }
     if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
         v.cacheDisplay(in: v.bounds, to: rep)
