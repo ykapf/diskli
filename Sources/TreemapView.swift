@@ -10,11 +10,21 @@ struct Tile {
     let isGroup: Bool
     let unreadable: Bool
     let header: Bool       // folder drawn open, with its contents inside
+    let style: TileStyle
+    let kind: FileKind
+}
+
+enum TileStyle {
+    case root    // the folder you're in: the background
+    case card    // a top-level folder: a solid card with its name
+    case label   // a second-level folder: just its name, no box
+    case flat    // a deeper folder: invisible, its files sit directly on the card
+    case leaf    // a file, or a folder too small to open
 }
 
 final class TreemapView: NSView {
     var scan: Scan? {
-        didSet { zoom = scan?.root; selected = nil; relayout() }
+        didSet { zoom = scan?.root; selected = nil; kindMemo = [:]; relayout() }
     }
     private(set) var zoom: Node?
     /// When set, everything that isn't this kind is dimmed.
@@ -56,6 +66,7 @@ final class TreemapView: NSView {
         var out: [Tile] = []
         out.reserveCapacity(4000)
         scan.lock.lock()
+        if !scan.finished { kindMemo = [:] }
         lay(zoom, bounds, depth: 0, isRoot: zoom === scan.root, out: &out)
         scan.lock.unlock()
         tiles = out
@@ -67,16 +78,62 @@ final class TreemapView: NSView {
         needsDisplay = true
     }
 
+    /// Bytes per kind inside a folder, cached once the scan is done.
+    private var kindMemo: [ObjectIdentifier: [FileKind: Int64]] = [:]
+
+    private func kindSizes(_ node: Node) -> [FileKind: Int64] {
+        if let m = kindMemo[ObjectIdentifier(node)] { return m }
+        var out: [FileKind: Int64] = [:]
+        for c in node.children {
+            if c.isDir && (c.name as NSString).pathExtension.lowercased() != "app" {
+                for (k, v) in kindSizes(c) { out[k, default: 0] += v }
+            } else {
+                out[FileKind.of(name: c.name, isDir: c.isDir), default: 0] += c.size
+            }
+        }
+        kindMemo[ObjectIdentifier(node)] = out
+        return out
+    }
+
+    private func kindFor(_ node: Node, style: TileStyle) -> FileKind {
+        if node.isGroup { return .group }
+        if node.unreadable { return .locked }
+        if node.isDir && style == .leaf && (node.name as NSString).pathExtension.lowercased() != "app" {
+            let sizes = kindSizes(node)
+            // Prefer a real category over "Other" when it's a decent share
+            let total = sizes.values.reduce(0, +)
+            if let best = sizes.filter({ $0.key != .other }).max(by: { $0.value < $1.value }), total > 0,
+               Double(best.value) / Double(total) >= 0.25 { return best.key }
+            return sizes.isEmpty ? .folder : .other
+        }
+        return FileKind.of(name: node.name, isDir: node.isDir)
+    }
+
     private func lay(_ node: Node, _ rect: CGRect, depth: Int, isRoot: Bool, out: inout [Tile]) {
-        let canOpen = node.isDir && !node.children.isEmpty && (depth == 0 || (rect.width >= 44 && rect.height >= headerH + 22))
+        let openable = node.isDir && !node.children.isEmpty
+        var style: TileStyle = .leaf
+        if openable {
+            switch depth {
+            case 0: style = .root
+            case 1: style = rect.width >= 44 && rect.height >= headerH + 22 ? .card : (rect.width >= 12 && rect.height >= 12 ? .flat : .leaf)
+            case 2: style = rect.width >= 140 && rect.height >= 70 ? .label : (rect.width >= 12 && rect.height >= 12 ? .flat : .leaf)
+            case 3: style = rect.width >= 200 && rect.height >= 150 ? .flat : .leaf
+            default: style = .leaf
+            }
+        }
         out.append(Tile(node: node, rect: rect, depth: depth,
                         name: isRoot ? (scan?.displayName ?? node.name) : node.name,
                         size: node.size, isDir: node.isDir, isGroup: node.isGroup,
-                        unreadable: node.unreadable, header: canOpen))
-        guard canOpen else { return }
-        let inner = depth == 0
-            ? rect.insetBy(dx: 2, dy: 2)
-            : CGRect(x: rect.minX + 4, y: rect.minY + headerH, width: rect.width - 8, height: rect.height - headerH - 4)
+                        unreadable: node.unreadable, header: style == .card || style == .label, style: style,
+                        kind: kindFor(node, style: style)))
+        let inner: CGRect
+        switch style {
+        case .leaf: return
+        case .root: inner = rect
+        case .card: inner = CGRect(x: rect.minX + 5, y: rect.minY + headerH, width: rect.width - 10, height: rect.height - headerH - 5)
+        case .label: inner = CGRect(x: rect.minX + 2, y: rect.minY + 16, width: rect.width - 4, height: rect.height - 18)
+        case .flat: inner = rect
+        }
         guard inner.width > 4, inner.height > 4 else { return }
 
         let kids = node.children.filter { $0.size > 0 }
@@ -88,7 +145,7 @@ final class TreemapView: NSView {
         var rest: Int64 = 0, restCount = 0
         for k in kids {
             let a = Double(k.size) / Double(total) * area
-            if a >= 36 { items.append((k, a)) } else { rest += k.size; restCount += 1 }
+            if a >= 320 { items.append((k, a)) } else { rest += k.size; restCount += 1 }
         }
         if rest > 0 {
             let g = Node(name: restCount == 1 ? "1 small item" : "\(restCount) small items", isDir: false, parent: node)
@@ -149,6 +206,7 @@ final class TreemapView: NSView {
     private var cache: NSImage?
 
     private static let headerFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let labelFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
     private static let nameFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let sizeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     private static let para: NSParagraphStyle = {
@@ -213,6 +271,14 @@ final class TreemapView: NSView {
         }
         if let h = hovered, h < tiles.count, !(tiles[h].node === zoom) {
             let t = tiles[h]
+            if t.style == .leaf, let parent = t.node.parent, parent !== zoom,
+               let g = tiles.first(where: { $0.node === parent }), g.style != .card {
+                let gp = NSBezierPath(roundedRect: g.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+                gp.lineWidth = 1.5
+                gp.setLineDash([4, 3], count: 2, phase: 0)
+                NSColor.labelColor.withAlphaComponent(0.55).setStroke()
+                gp.stroke()
+            }
             let p = NSBezierPath(roundedRect: t.rect.insetBy(dx: 1.5, dy: 1.5), xRadius: radius(t), yRadius: radius(t))
             NSColor.white.withAlphaComponent(0.16).setFill()
             p.fill()
@@ -224,35 +290,55 @@ final class TreemapView: NSView {
 
     private func radius(_ t: Tile) -> CGFloat {
         let m = min(t.rect.width, t.rect.height)
-        return min(max(2, 7 - CGFloat(t.depth)), m / 4)
+        if t.style == .card { return min(10, m / 4) }
+        return min(5, m / 4)
     }
 
     private func drawTile(_ t: Tile) {
         if t.node === zoom { return }                       // the top level is the background
-        let r = t.rect.insetBy(dx: 1, dy: 1)
+        let gap: CGFloat = t.style == .card ? 2 : (t.rect.width > 6 && t.rect.height > 6 ? 1 : 0.5)
+        let r = t.rect.insetBy(dx: gap, dy: gap)
         guard r.width > 0.5, r.height > 0.5 else { return }
         let path = NSBezierPath(roundedRect: r, xRadius: radius(t), yRadius: radius(t))
 
-        if t.header {
-            // An open folder: a soft container that gets a little deeper with each level
-            NSColor.labelColor.withAlphaComponent(0.05).setFill()
+        switch t.style {
+        case .root, .flat:
+            return
+        case .card:
+            // Solid (not see-through) so cards never stack into grey layers
+            NSColor.controlBackgroundColor.setFill()
             path.fill()
-            NSColor.separatorColor.setStroke()
+            NSColor.separatorColor.withAlphaComponent(0.5).setStroke()
             path.lineWidth = 0.5
             path.stroke()
-            let box = CGRect(x: r.minX + 6, y: r.minY + 3, width: r.width - 12, height: headerH - 4)
+            let box = CGRect(x: r.minX + 7, y: r.minY + 4, width: r.width - 14, height: headerH - 5)
             guard box.width > 20 else { return }
             let s = NSMutableAttributedString(string: t.name, attributes: [.font: Self.headerFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: Self.para])
             s.append(NSAttributedString(string: "  " + formatSize(t.size), attributes: [.font: Self.sizeFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: Self.para]))
             s.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             return
+        case .label:
+            let box = CGRect(x: r.minX + 2, y: r.minY, width: r.width - 4, height: 14)
+            let s = NSMutableAttributedString(string: t.name, attributes: [.font: Self.labelFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: Self.para])
+            s.append(NSAttributedString(string: "  " + formatSize(t.size), attributes: [.font: Self.sizeFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: Self.para]))
+            s.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            return
+        case .leaf:
+            break
         }
 
-        let kind = FileKind.of(t)
+        let kind = t.kind
         let dimmed = highlight != nil && kind != highlight
-        (dimmed ? kind.color.withAlphaComponent(0.13) : kind.color).setFill()
+        let base = kind == .group ? kind.color : (kind.color.blended(withFraction: 0.16, of: NSColor(white: 0.12, alpha: 1)) ?? kind.color)
+        (dimmed ? kind.color.withAlphaComponent(0.13) : base).setFill()
         path.fill()
         if dimmed { return }
+        if kind == .group {
+            guard r.width >= 40, r.height >= 17 else { return }
+            NSAttributedString(string: t.name + "  " + formatSize(t.size), attributes: [.font: Self.sizeFont, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: Self.para])
+                .draw(with: CGRect(x: r.minX + 6, y: r.minY + 4, width: r.width - 12, height: 14), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            return
+        }
         if r.width > 8 && r.height > 8 {
             NSGradient(starting: NSColor.white.withAlphaComponent(0.22), ending: NSColor.white.withAlphaComponent(0))?
                 .draw(in: path, angle: 90)
@@ -260,7 +346,17 @@ final class TreemapView: NSView {
 
         guard r.width >= 40, r.height >= 17 else { return }
         let ink = kind.ink
-        let box = r.insetBy(dx: 6, dy: 3)
+        if t.isDir, r.width >= 64, r.height >= 22,
+           let sym = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)?
+               .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) {
+            let tinted = NSImage(size: sym.size, flipped: false) { rect in
+                sym.draw(in: rect); ink.withAlphaComponent(0.55).set(); rect.fill(using: .sourceAtop); return true
+            }
+            tinted.draw(in: CGRect(x: r.maxX - sym.size.width - 6, y: r.minY + 5, width: sym.size.width, height: sym.size.height),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        var box = r.insetBy(dx: 6, dy: 3)
+        if t.isDir && r.width >= 64 && r.height >= 22 { box.size.width -= 16 }
         let lineH: CGFloat = 14
         NSAttributedString(string: t.name, attributes: [.font: Self.nameFont, .foregroundColor: ink, .paragraphStyle: Self.para])
             .draw(with: CGRect(x: box.minX, y: box.minY, width: box.width, height: lineH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
@@ -326,6 +422,12 @@ final class TreemapView: NSView {
     }
 
     private func open(_ t: Tile) {
+        // Go one level deeper: into the top-level folder that holds what you clicked
+        if let z = zoom, t.node !== z {
+            var n: Node = t.isGroup ? (t.node.parent ?? t.node) : t.node
+            while let p = n.parent, p !== z { n = p }
+            if n !== t.node && n.isDir && n !== z { zoom(into: n); return }
+        }
         if t.isGroup {
             if let p = t.node.parent { zoom(into: p) }
         } else if t.isDir {
@@ -436,6 +538,7 @@ final class TreemapView: NSView {
             return
         }
         scan.lock.lock()
+        kindMemo = [:]
         scan.remove(node)
         if let z = zoom, z.isInside(node) { zoom = node.parent }
         scan.lock.unlock()
@@ -502,7 +605,7 @@ enum FileKind: CaseIterable {
         case .document: return .systemYellow
         case .code: return .systemTeal
         case .other: return .systemGray
-        case .group: return NSColor.systemGray.withAlphaComponent(0.45)
+        case .group: return NSColor.labelColor.withAlphaComponent(0.09)
         case .locked: return NSColor.systemGray.withAlphaComponent(0.6)
         }
     }

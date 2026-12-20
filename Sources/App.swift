@@ -275,12 +275,8 @@ struct MapCard: View {
     @ObservedObject var m: Model
 
     var body: some View {
-        Card {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
                 TreemapRepresentable(view: m.map)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .padding(8)
-                Divider().padding(.horizontal, 14)
                 HStack(spacing: 10) {
                     Image(systemName: "cursorarrow.rays")
                         .foregroundStyle(.tertiary)
@@ -300,9 +296,8 @@ struct MapCard: View {
                     }
                 }
                 .font(.callout)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-            }
+                .padding(.horizontal, 6)
+                .padding(.top, 10)
         }
     }
 }
