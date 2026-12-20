@@ -43,6 +43,12 @@ final class Model: ObservableObject {
     @Published var diskFree: Int64 = 0
     @Published var highlight: FileKind? { didSet { map.highlight = highlight } }
 
+    /// Full Disk Access state
+    @Published var hasFullAccess = Access.hasFullDiskAccess
+    @Published var showAccessSetup = false
+    private var accessTimer: Timer?
+    private static let skippedSetupKey = "skippedAccessSetup"
+
     static let categoryKinds: [FileKind] = [.video, .image, .audio, .archive, .document, .code, .other]
 
     init() {
@@ -50,7 +56,40 @@ final class Model: ObservableObject {
         map.onZoomChanged = { [weak self] in self?.updateTitle() }
         map.onTreeChanged = { [weak self] in self?.refreshStats() }
         reloadLocations()
-        start(path: NSHomeDirectory())
+        if hasFullAccess || UserDefaults.standard.bool(forKey: Model.skippedSetupKey) {
+            start(path: NSHomeDirectory())
+        } else {
+            showAccessSetup = true
+            watchForAccess()
+        }
+    }
+
+    // MARK: Full Disk Access
+
+    /// Checks every second whether access was switched on, and rescans as soon as it is.
+    func watchForAccess() {
+        accessTimer?.invalidate()
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { t.invalidate(); return }
+                guard Access.hasFullDiskAccess else { return }
+                t.invalidate()
+                self.hasFullAccess = true
+                self.showAccessSetup = false
+                self.start(path: self.rootPath)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    func skipAccessSetup() {
+        UserDefaults.standard.set(true, forKey: Model.skippedSetupKey)
+        showAccessSetup = false
+        start(path: rootPath)
+    }
+
+    func showAppInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     var isVolume: Bool {
@@ -78,6 +117,8 @@ final class Model: ObservableObject {
         rootPath = path
         highlight = nil
         let s = Scan(path: path, displayName: path == wholeMacPath ? "Macintosh HD" : nil)
+        hasFullAccess = Access.hasFullDiskAccess
+        if !hasFullAccess { s.skipPaths = Access.protectedPaths }
         scan = s
         map.scan = s
         hoverText = Model.hint
@@ -182,5 +223,6 @@ final class Model: ObservableObject {
 
     func openFullDiskAccess() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+        watchForAccess()
     }
 }

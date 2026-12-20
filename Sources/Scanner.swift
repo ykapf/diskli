@@ -37,6 +37,10 @@ final class Scan {
     private(set) var duration: TimeInterval = 0
     private var cancelled = false
 
+    /// Folders to leave out (macOS-protected ones when Diskli has no Full Disk Access,
+    /// so it doesn't trigger a permission pop-up for each of them).
+    var skipPaths: Set<String> = []
+
     init(path: String, displayName: String? = nil) {
         rootPath = path
         let name = displayName ?? (path == NSHomeDirectory() ? "Home" : (path as NSString).lastPathComponent)
@@ -120,6 +124,12 @@ final class Scan {
             case FTS_D:
                 let node = Node(name: name, isDir: true, parent: parent)
                 parent.children.append(node)
+                if !skipPaths.isEmpty, let cp = ent.pointee.fts_path, skipPaths.contains(String(cString: cp)) {
+                    node.unreadable = true
+                    unreadable += 1
+                    fts_set(fts, ent, FTS_SKIP)
+                    break
+                }
                 stack.append(node)
                 if let st = ent.pointee.fts_statp { add(Int64(st.pointee.st_blocks) * 512, from: node) }
             case FTS_DP:
@@ -163,4 +173,37 @@ final class Scan {
 
 func formatSize(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+enum Access {
+    /// True when Diskli has Full Disk Access. Reading the system privacy database needs it,
+    /// and trying never shows a pop-up.
+    static var hasFullDiskAccess: Bool {
+        let fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+        if fd >= 0 { close(fd); return true }
+        return false
+    }
+
+    /// Places macOS guards with a permission pop-up. Skipped when there's no Full Disk Access.
+    static var protectedPaths: Set<String> {
+        let home = NSHomeDirectory()
+        let rel = ["Desktop", "Documents", "Downloads",
+                   "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers",
+                   "Library/Daemon Containers", "Library/Mail", "Library/Messages", "Library/Safari", "Library/Calendars",
+                   "Library/Reminders", "Library/Cookies", "Library/HomeKit", "Library/IdentityServices", "Library/Sharing",
+                   "Library/Biome", "Library/DoNotDisturb", "Library/Accounts", "Library/Suggestions", "Library/Trial",
+                   "Library/Autosave Information", "Library/PersonalizationPortrait", "Library/Metadata/CoreSpotlight",
+                   "Library/Application Support/AddressBook", "Library/Application Support/CallHistoryDB",
+                   "Library/Application Support/CallHistoryTransactions", "Library/Application Support/com.apple.TCC",
+                   "Library/Application Support/Knowledge", "Library/Application Support/FileProvider",
+                   "Library/Application Support/MobileSync", "Library/Application Support/com.apple.sharedfilelist",
+                   ".Trash"]
+        var out = Set<String>()
+        for r in rel {
+            let p = (home as NSString).appendingPathComponent(r)
+            out.insert(p)
+            out.insert("/System/Volumes/Data" + p)
+        }
+        return out
+    }
 }

@@ -37,7 +37,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - "$APP"
+# Sign with the Apple Development certificate if there is one, so macOS remembers
+# permissions (Full Disk Access etc.) across rebuilds. Falls back to ad-hoc signing.
+IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')
+if [ -n "$IDENTITY" ]; then
+  codesign --force --options runtime --sign "$IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
 mkdir -p ~/Applications
 pkill -x Diskli 2>/dev/null || true
 rm -rf ~/Applications/"Diskli.app"

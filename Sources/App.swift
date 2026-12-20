@@ -60,6 +60,9 @@ struct ContentView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
+            .sheet(isPresented: $m.showAccessSetup) {
+                AccessSetupView(m: m).interactiveDismissDisabled()
+            }
             .navigationTitle(m.title)
             .navigationSubtitle(m.subtitle)
             .toolbar {
@@ -286,8 +289,12 @@ struct MapCard: View {
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    if m.finished && m.locked > 0 {
-                        Button("Unlock \(m.locked) locked folders…") { m.openFullDiskAccess() }
+                    if !m.hasFullAccess {
+                        Button("Unlock everything…") { m.showAccessSetup = true; m.watchForAccess() }
+                            .controlSize(.small)
+                            .help("Some folders are left out until Diskli has Full Disk Access.")
+                    } else if m.finished && m.locked > 0 {
+                        Button("\(m.locked) folders locked") { m.openFullDiskAccess() }
                             .controlSize(.small)
                             .help("macOS keeps some folders locked. Turn on Diskli under Full Disk Access, then reopen it.")
                     }
@@ -296,6 +303,68 @@ struct MapCard: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
             }
+        }
+    }
+}
+
+// MARK: Full Disk Access setup
+
+struct AccessSetupView: View {
+    @ObservedObject var m: Model
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 72, height: 72)
+            VStack(spacing: 6) {
+                Text("Let Diskli see your whole disk")
+                    .font(.title2.weight(.semibold))
+                Text("macOS asks about each protected folder one at a time. Turn on one switch instead, and Diskli can measure everything without asking again.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                step(1, "Click **Open Settings** below.")
+                step(2, "Turn on **Diskli** in the Full Disk Access list.")
+                step(3, "Not in the list? Click **Show Diskli in Finder** and drag it into the list.")
+                step(4, "That's it. Diskli notices and starts scanning on its own.")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.fill.quaternary))
+
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for access…").foregroundStyle(.secondary)
+            }
+            .font(.callout)
+
+            HStack {
+                Button("Scan without it") { m.skipAccessSetup() }
+                    .help("Diskli will leave out Desktop, Documents, Downloads, Mail, Messages and other apps' data.")
+                Spacer()
+                Button("Show Diskli in Finder") { m.showAppInFinder() }
+                Button("Open Settings") { m.openFullDiskAccess() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            Text("Diskli only reads file sizes. Nothing leaves your Mac.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(28)
+        .frame(width: 520)
+    }
+
+    private func step(_ n: Int, _ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.accentColor))
+            Text(text)
         }
     }
 }
