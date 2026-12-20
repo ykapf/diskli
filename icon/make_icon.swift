@@ -1,4 +1,4 @@
-// Draws the Disk Map icon and writes <outdir>/AppIcon.icns
+// Draws the Diskli icon and writes <outdir>/AppIcon.icns
 import AppKit
 
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "."

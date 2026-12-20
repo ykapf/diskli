@@ -13,7 +13,7 @@ enum Entry {
             MainActor.assumeIsolated { runUISnapshot(out: args[i + 1], dark: args.contains("--light") == false) }
             return
         }
-        DiskMapApp.main()
+        DiskliApp.main()
     }
 }
 
@@ -21,12 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-struct DiskMapApp: App {
+struct DiskliApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = Model()
 
     var body: some Scene {
-        Window("Disk Map", id: "main") {
+        Window("Diskli", id: "main") {
             ContentView(m: model)
                 .frame(minWidth: 920, minHeight: 620)
         }
@@ -289,7 +289,7 @@ struct MapCard: View {
                     if m.finished && m.locked > 0 {
                         Button("Unlock \(m.locked) locked folders…") { m.openFullDiskAccess() }
                             .controlSize(.small)
-                            .help("macOS keeps some folders locked. Turn on Disk Map under Full Disk Access, then reopen it.")
+                            .help("macOS keeps some folders locked. Turn on Diskli under Full Disk Access, then reopen it.")
                     }
                 }
                 .font(.callout)
@@ -302,7 +302,7 @@ struct MapCard: View {
 
 // MARK: Test helpers
 
-/// DiskMap --snapshot <folder> <out.png> [w h [child]] — renders only the map.
+/// Diskli --snapshot <folder> <out.png> [w h [child]] — renders only the map.
 @MainActor
 func runSnapshot(_ a: [String]) {
     guard a.count >= 2 else { print("usage: --snapshot <folder> <out.png> [w h]"); return }
@@ -323,7 +323,7 @@ func runSnapshot(_ a: [String]) {
     }
 }
 
-/// DiskMap --ui-snapshot <out.png> [--light] — renders the whole window off-screen once the scan finishes.
+/// Diskli --ui-snapshot <out.png> [--light] — renders the whole window off-screen once the scan finishes.
 @MainActor
 func runUISnapshot(out: String, dark: Bool) {
     let app = NSApplication.shared

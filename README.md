@@ -1,4 +1,6 @@
-# Disk Map
+# Diskli
+
+A disk utility for macOS — [diskli.com](https://diskli.com)
 
 A macOS app that shows what is taking up space on your disk as nested, coloured blocks (a treemap).
 
@@ -14,6 +16,6 @@ A macOS app that shows what is taking up space on your disk as nested, coloured 
 ./build.sh
 ```
 
-Builds `Disk Map.app` with `swiftc` (no Xcode project needed) and installs it to `~/Applications`.
+Builds `Diskli.app` with `swiftc` (no Xcode project needed) and installs it to `~/Applications`.
 
-For folders macOS locks (Mail, Messages, other apps' data), give Disk Map Full Disk Access in System Settings → Privacy & Security.
+For folders macOS locks (Mail, Messages, other apps' data), give Diskli Full Disk Access in System Settings → Privacy & Security.
