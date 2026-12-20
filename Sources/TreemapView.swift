@@ -384,8 +384,9 @@ final class TreemapView: NSView {
 
     private func radius(_ t: Tile) -> CGFloat {
         let m = min(t.rect.width, t.rect.height)
-        if t.style == .card { return min(10, m / 4) }
-        return min(5, m / 4)
+        if t.style == .card { return min(10, m / 4) }    // parent folders stay rounded
+        if expanded.contains(ObjectIdentifier(t.node)) { return min(6, m / 4) }
+        return 0                                           // blocks are square, like SpaceSniffer
     }
 
     private func drawTile(_ t: Tile) {
@@ -653,7 +654,7 @@ final class TreemapView: NSView {
         let small = convertToLayer(rect)
         let back = CALayer(); back.frame = full; back.contents = growing ? oldCG : newCG
         let moving = CALayer(); moving.contents = growing ? newCG : oldCG
-        moving.cornerRadius = 8; moving.masksToBounds = true
+        moving.masksToBounds = true
         moving.frame = growing ? small : full
         CATransaction.begin()
         CATransaction.setDisableActions(true)
